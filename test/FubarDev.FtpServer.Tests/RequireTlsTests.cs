@@ -17,6 +17,7 @@ using FluentFTP;
 using FubarDev.FtpServer.Authentication;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 using Xunit;
 using Xunit.Abstractions;
@@ -237,6 +238,157 @@ namespace FubarDev.FtpServer.Tests
         }
 
         /// <summary>
+        /// A plaintext login attempt rejected by <see cref="AuthTlsOptions.RequireTlsForLogin"/>
+        /// must be logged as a warning naming the client, the command and the attempted user
+        /// name, so an operator can see who still tries to connect without TLS. No other command
+        /// argument may be logged: for <c>PASS</c> it is the password.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task PlaintextLogin_WhenTlsRequiredForLogin_IsLoggedAsWarningWithUserNameButNoPassword()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(RequireTlsForLoginHost.NullOutput, loggerProvider: loggerProvider);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync("127.0.0.1", host.Server.Port);
+                using var stream = client.GetStream();
+
+                await ReadReplyAsync(stream); // Greeting.
+                await WriteCommandAsync(stream, "USER bob");
+                Assert.StartsWith("530", await ReadReplyAsync(stream));
+                await WriteCommandAsync(stream, "PASS s3cret-password");
+                Assert.StartsWith("530", await ReadReplyAsync(stream));
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            var warnings = loggerProvider.Entries.FindAll(
+                e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level == LogLevel.Warning);
+            Assert.Equal(2, warnings.Count);
+            Assert.All(warnings, w => Assert.Contains("127.0.0.1", w.Message));
+            Assert.Contains(warnings, w => w.Message.Contains("USER") && w.Message.Contains("bob"));
+            Assert.Contains(warnings, w => w.Message.Contains("PASS") && w.Message.Contains("user: bob"));
+            Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("s3cret-password"));
+        }
+
+        /// <summary>
+        /// Any failed login - here a wrong user/password while plaintext logins are allowed - must
+        /// be logged as a warning with the user name the client tried, its address and that it
+        /// used plain FTP. The password must never be logged.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task FailedLogin_IsLoggedAsWarningWithTriedUserName()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(
+                RequireTlsForLoginHost.NullOutput,
+                requireTlsForLogin: false,
+                loggerProvider: loggerProvider);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync("127.0.0.1", host.Server.Port);
+                using var stream = client.GetStream();
+
+                await ReadReplyAsync(stream); // Greeting.
+                await WriteCommandAsync(stream, "USER bob");
+                Assert.StartsWith("331", await ReadReplyAsync(stream));
+                await WriteCommandAsync(stream, "PASS wrong-password");
+                Assert.StartsWith("530", await ReadReplyAsync(stream));
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            var warning = Assert.Single(
+                loggerProvider.Entries,
+                e => e.Category == typeof(FtpLoginStateMachine).FullName && e.Level == LogLevel.Warning);
+            Assert.Contains("PASS", warning.Message);
+            Assert.Contains("127.0.0.1", warning.Message);
+            Assert.Contains("plain FTP", warning.Message);
+            Assert.Contains("user: bob", warning.Message);
+            Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("wrong-password"));
+        }
+
+        /// <summary>
+        /// A failed login over FTPS is logged the same way, marked as FTPS.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task FailedLogin_OverFtps_IsLoggedAsWarningWithTriedUserName()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(RequireTlsForLoginHost.NullOutput, loggerProvider: loggerProvider);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new AsyncFtpClient("127.0.0.1", "bob", "wrong-password", host.Server.Port);
+                client.Config.EncryptionMode = FtpEncryptionMode.Explicit;
+                client.Config.ValidateAnyCertificate = true;
+                await Assert.ThrowsAnyAsync<Exception>(() => client.Connect());
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            var warning = Assert.Single(
+                loggerProvider.Entries,
+                e => e.Category == typeof(FtpLoginStateMachine).FullName && e.Level == LogLevel.Warning);
+            Assert.Contains("FTPS", warning.Message);
+            Assert.DoesNotContain("plain FTP", warning.Message);
+            Assert.Contains("user: bob", warning.Message);
+            Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("wrong-password"));
+        }
+
+        /// <summary>
+        /// A plaintext data transfer rejected by
+        /// <see cref="AuthTlsOptions.RequireProtectedDataConnections"/> must be logged as a warning
+        /// naming the client and the command.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task Upload_WithoutProtP_WhenDataConnectionsMustBeProtected_IsLoggedAsWarning()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireProtectedDataConnectionsHost(RequireProtectedDataConnectionsHost.NullOutput, loggerProvider);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync("127.0.0.1", host.Server.Port);
+                using var stream = client.GetStream();
+
+                await ReadReplyAsync(stream); // Greeting.
+                await WriteCommandAsync(stream, "USER anonymous");
+                await ReadReplyAsync(stream);
+                await WriteCommandAsync(stream, "PASS test@test.net");
+                await ReadReplyAsync(stream);
+                await WriteCommandAsync(stream, "STOR plain.txt");
+                Assert.StartsWith("521", await ReadReplyAsync(stream));
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            var warning = Assert.Single(
+                loggerProvider.Entries,
+                e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level == LogLevel.Warning);
+            Assert.Contains("127.0.0.1", warning.Message);
+            Assert.Contains("STOR", warning.Message);
+            Assert.Contains("user: anonymous", warning.Message);
+        }
+
+        /// <summary>
         /// Once the client has selected <c>PROT P</c>, data transfers succeed even while
         /// <see cref="AuthTlsOptions.RequireProtectedDataConnections"/> is enabled.
         /// </summary>
@@ -261,6 +413,11 @@ namespace FubarDev.FtpServer.Tests
             {
                 await host.DisposeAsync();
             }
+        }
+
+        private static IServiceCollection AddLoggerProvider(IServiceCollection services, ILoggerProvider? loggerProvider)
+        {
+            return loggerProvider == null ? services : services.AddSingleton(loggerProvider);
         }
 
         private static AsyncFtpClient CreateExplicitTlsClient(int port, bool dataConnectionEncryption)
@@ -353,17 +510,22 @@ namespace FubarDev.FtpServer.Tests
             public static readonly ITestOutputHelper NullOutput = new NullTestOutputHelper();
 
             private readonly bool _requireTlsForLogin;
+            private readonly ILoggerProvider? _loggerProvider;
 
-            public RequireTlsForLoginHost(ITestOutputHelper testOutputHelper, bool requireTlsForLogin = true)
+            public RequireTlsForLoginHost(
+                ITestOutputHelper testOutputHelper,
+                bool requireTlsForLogin = true,
+                ILoggerProvider? loggerProvider = null)
                 : base(testOutputHelper)
             {
                 _requireTlsForLogin = requireTlsForLogin;
+                _loggerProvider = loggerProvider;
             }
 
             protected override IServiceCollection Configure(IServiceCollection services)
             {
                 var certificate = CreateSelfSignedCertificate();
-                return base.Configure(services)
+                return AddLoggerProvider(base.Configure(services), _loggerProvider)
                    .Configure<AuthTlsOptions>(
                         opt =>
                         {
@@ -381,15 +543,20 @@ namespace FubarDev.FtpServer.Tests
         {
             public static readonly ITestOutputHelper NullOutput = new NullTestOutputHelper();
 
-            public RequireProtectedDataConnectionsHost(ITestOutputHelper testOutputHelper)
+            private readonly ILoggerProvider? _loggerProvider;
+
+            public RequireProtectedDataConnectionsHost(
+                ITestOutputHelper testOutputHelper,
+                ILoggerProvider? loggerProvider = null)
                 : base(testOutputHelper)
             {
+                _loggerProvider = loggerProvider;
             }
 
             protected override IServiceCollection Configure(IServiceCollection services)
             {
                 var certificate = CreateSelfSignedCertificate();
-                return base.Configure(services)
+                return AddLoggerProvider(base.Configure(services), _loggerProvider)
                    .Configure<AuthTlsOptions>(
                         opt =>
                         {

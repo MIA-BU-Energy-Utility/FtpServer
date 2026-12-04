@@ -10,6 +10,9 @@ using System.Threading.Tasks;
 
 using FubarDev.FtpServer.Authentication;
 using FubarDev.FtpServer.Authorization;
+using FubarDev.FtpServer.Features;
+
+using Microsoft.Extensions.Logging;
 
 namespace FubarDev.FtpServer
 {
@@ -48,6 +51,10 @@ namespace FubarDev.FtpServer
 
         private readonly IFtpHostSelector _hostSelector;
 
+        private readonly ILogger<FtpLoginStateMachine>? _logger;
+
+        private string? _attemptedUserName;
+
         private IAuthenticationMechanism? _filteredAuthenticationMechanism;
 
         private IAuthorizationMechanism? _filteredAuthorizationMechanism;
@@ -63,12 +70,15 @@ namespace FubarDev.FtpServer
         /// </summary>
         /// <param name="connection">The FTP connection.</param>
         /// <param name="hostSelector">The FTP host selector.</param>
+        /// <param name="logger">The logger for failed login attempts.</param>
         public FtpLoginStateMachine(
             IFtpConnection connection,
-            IFtpHostSelector hostSelector)
+            IFtpHostSelector hostSelector,
+            ILogger<FtpLoginStateMachine>? logger = null)
             : base(connection, _transitions, SecurityStatus.Unauthenticated)
         {
             _hostSelector = hostSelector;
+            _logger = logger;
         }
 
         /// <inheritdoc />
@@ -94,6 +104,7 @@ namespace FubarDev.FtpServer
         public override void Reset()
         {
             base.Reset();
+            _attemptedUserName = null;
 
             if (_preselectedAuthenticationMechanism != null)
             {
@@ -125,6 +136,41 @@ namespace FubarDev.FtpServer
                     return await UnhandledCommandAsync(ftpCommand, cancellationToken)
                        .ConfigureAwait(false);
             }
+        }
+
+        /// <inheritdoc />
+        /// <remarks>
+        /// Logs every failed <c>USER</c>/<c>PASS</c>/<c>ACCT</c> as a warning with the user name the
+        /// client tried, its address and whether the control connection was TLS-secured. Command
+        /// arguments other than the <c>USER</c> name are never logged.
+        /// </remarks>
+        protected override void OnCommandExecuted(FtpCommand ftpCommand, IFtpResponse response)
+        {
+            var commandName = ftpCommand.Name.Trim().ToUpperInvariant();
+            if (commandName != "USER" && commandName != "PASS" && commandName != "ACCT")
+            {
+                return;
+            }
+
+            if (commandName == "USER")
+            {
+                _attemptedUserName = string.IsNullOrWhiteSpace(ftpCommand.Argument) ? null : ftpCommand.Argument;
+            }
+
+            if (response.Code < 400 || _logger == null)
+            {
+                return;
+            }
+
+            var isSecure = Connection.Features.Get<ISecureConnectionFeature>()?.IsControlConnectionSecure ?? false;
+            _logger.LogWarning(
+                "Failed login {Command} from {RemoteEndPoint} over {Protocol} (user: {UserName}): {Code} {Response}",
+                commandName,
+                Connection.Features.Get<IConnectionFeature>()?.RemoteEndPoint,
+                isSecure ? "FTPS" : "plain FTP",
+                _attemptedUserName ?? "<unknown>",
+                response.Code,
+                (response as FtpResponse)?.Message);
         }
 
         /// <inheritdoc />

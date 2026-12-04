@@ -71,29 +71,10 @@ namespace FubarDev.FtpServer
         /// <returns>The task returning the response.</returns>
         public async Task<IFtpResponse?> ExecuteAsync(FtpCommand ftpCommand, CancellationToken cancellationToken = default)
         {
-            var commandTransitions = _possibleTransitions
-                .Where(x => x.IsMatch(ftpCommand.Name))
-                .ToList();
-
-            if (commandTransitions.Count == 0)
-            {
-                return new FtpResponse(503, T("Bad sequence of commands"));
-            }
-
-            var response = await ExecuteCommandAsync(ftpCommand, cancellationToken)
+            var response = await ExecuteAndTransitionAsync(ftpCommand, cancellationToken)
                 .ConfigureAwait(false);
-            if (response == null)
-            {
-                return new FtpResponse(421, T("Service not available"));
-            }
 
-            var foundStatus = commandTransitions.SingleOrDefault(x => x.IsMatch(ftpCommand.Name, response.Code));
-            if (foundStatus == null)
-            {
-                return new FtpResponse(421, T("Service not available"));
-            }
-
-            SetStatus(foundStatus.Target);
+            OnCommandExecuted(ftpCommand, response);
 
             // Ugh ... this is a hack, but I have to fix this later.
             if (response is FtpResponse ftpResponse && ftpResponse.Message == null)
@@ -118,6 +99,17 @@ namespace FubarDev.FtpServer
         /// <param name="from">The previous status.</param>
         /// <param name="to">The new status.</param>
         protected virtual void OnStatusChanged(TStatus from, TStatus to)
+        {
+        }
+
+        /// <summary>
+        /// Called after every command passed to <see cref="ExecuteAsync"/>, with the response it
+        /// produced - including the <c>503</c> for a command that's out of sequence and never
+        /// reached <see cref="ExecuteCommandAsync"/>.
+        /// </summary>
+        /// <param name="ftpCommand">The executed FTP command.</param>
+        /// <param name="response">The response to the command.</param>
+        protected virtual void OnCommandExecuted(FtpCommand ftpCommand, IFtpResponse response)
         {
         }
 
@@ -173,6 +165,34 @@ namespace FubarDev.FtpServer
         protected string T(string message, params object[] args)
         {
             return Connection.Features.Get<ILocalizationFeature>().Catalog.GetString(message, args);
+        }
+
+        private async Task<IFtpResponse> ExecuteAndTransitionAsync(FtpCommand ftpCommand, CancellationToken cancellationToken)
+        {
+            var commandTransitions = _possibleTransitions
+                .Where(x => x.IsMatch(ftpCommand.Name))
+                .ToList();
+
+            if (commandTransitions.Count == 0)
+            {
+                return new FtpResponse(503, T("Bad sequence of commands"));
+            }
+
+            var response = await ExecuteCommandAsync(ftpCommand, cancellationToken)
+                .ConfigureAwait(false);
+            if (response == null)
+            {
+                return new FtpResponse(421, T("Service not available"));
+            }
+
+            var foundStatus = commandTransitions.SingleOrDefault(x => x.IsMatch(ftpCommand.Name, response.Code));
+            if (foundStatus == null)
+            {
+                return new FtpResponse(421, T("Service not available"));
+            }
+
+            SetStatus(foundStatus.Target);
+            return response;
         }
 
         /// <summary>
