@@ -59,17 +59,10 @@ namespace FubarDev.FtpServer.Authentication
         private readonly ILogger<RequireTlsCommandMiddleware>? _logger;
 
         /// <summary>
-        /// The user name from the last plaintext <c>USER</c> this middleware rejected, so the
-        /// plaintext <c>PASS</c> that usually follows can be logged with it. This middleware is
-        /// scoped to one connection.
-        /// </summary>
-        private string? _rejectedUserName;
-
-        /// <summary>
         /// Initializes a new instance of the <see cref="RequireTlsCommandMiddleware"/> class.
         /// </summary>
         /// <param name="options">Options for SSL/TLS connections.</param>
-        /// <param name="logger">The logger for rejected plaintext commands.</param>
+        /// <param name="logger">The logger for rejected plaintext logins.</param>
         public RequireTlsCommandMiddleware(
             IOptions<AuthTlsOptions> options,
             ILogger<RequireTlsCommandMiddleware>? logger = null)
@@ -88,23 +81,19 @@ namespace FubarDev.FtpServer.Authentication
             }
 
             var secureConnectionFeature = context.Connection.Features.Get<ISecureConnectionFeature>();
-            if (secureConnectionFeature.IsControlConnectionSecure)
-            {
-                // The client switched to TLS: a name it tried in plaintext no longer applies.
-                _rejectedUserName = null;
-            }
 
             if (options.RequireTlsForLogin
                 && !secureConnectionFeature.IsControlConnectionSecure
                 && !_allowedBeforeLogin.Contains(context.Command.Name))
             {
-                _rejectedUserName = PlaintextRejectionLog.GetUserCommandName(context.Command) ?? _rejectedUserName;
-                PlaintextRejectionLog.Log(
-                    _logger,
-                    context.Connection,
-                    context.Command,
-                    "TLS is required for login",
-                    _rejectedUserName);
+                if (string.Equals(context.Command.Name, "USER", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger?.LogWarning(
+                        "Rejected plaintext FTP login from {RemoteEndPoint}, user {UserName}: TLS is required",
+                        context.Connection.Features.Get<IConnectionFeature>()?.RemoteEndPoint,
+                        LogSanitizer.UserName(context.Command.Argument));
+                }
+
                 return RejectAsync(context, 530, T(context, "TLS required: use AUTH TLS before logging in."));
             }
 
@@ -112,7 +101,6 @@ namespace FubarDev.FtpServer.Authentication
                 && !secureConnectionFeature.IsDataConnectionProtected
                 && _knownDataTransferCommands.Contains(context.Command.Name))
             {
-                PlaintextRejectionLog.Log(_logger, context.Connection, context.Command, "data connections must be protected");
                 return RejectAsync(context, 521, T(context, "Data connections must be encrypted."));
             }
 

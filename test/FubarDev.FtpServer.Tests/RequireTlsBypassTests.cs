@@ -17,7 +17,6 @@ using System.Threading.Tasks;
 using FubarDev.FtpServer.ServerCommandHandlers;
 
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 using Xunit;
 using Xunit.Abstractions;
@@ -91,8 +90,7 @@ namespace FubarDev.FtpServer.Tests
         [Fact(Timeout = 60000)]
         public async Task SiteBlst_WithoutProtP_IsRejectedWith521()
         {
-            var loggerProvider = new RecordingLoggerProvider();
-            var host = new Host(_out, requireTlsForLogin: false, requireProtectedDataConnections: true, loggerProvider);
+            var host = new Host(_out, requireTlsForLogin: false, requireProtectedDataConnections: true);
             await host.InitializeAsync();
             try
             {
@@ -131,14 +129,6 @@ namespace FubarDev.FtpServer.Tests
             {
                 await host.DisposeAsync();
             }
-
-            // The choke point logs the rejected plaintext transfer just like the middleware does.
-            var warning = Assert.Single(
-                loggerProvider.Entries,
-                e => e.Category == typeof(DataConnectionServerCommandHandler).FullName && e.Level == LogLevel.Warning);
-            Assert.Contains("127.0.0.1", warning.Message);
-            Assert.Contains("BLST", warning.Message);
-            Assert.Contains("user: anonymous", warning.Message);
         }
 
         /// <summary>
@@ -334,30 +324,18 @@ namespace FubarDev.FtpServer.Tests
         {
             private readonly bool _requireTlsForLogin;
             private readonly bool _requireProtectedDataConnections;
-            private readonly ILoggerProvider? _loggerProvider;
 
-            public Host(
-                ITestOutputHelper testOutputHelper,
-                bool requireTlsForLogin,
-                bool requireProtectedDataConnections,
-                ILoggerProvider? loggerProvider = null)
+            public Host(ITestOutputHelper testOutputHelper, bool requireTlsForLogin, bool requireProtectedDataConnections)
                 : base(testOutputHelper)
             {
                 _requireTlsForLogin = requireTlsForLogin;
                 _requireProtectedDataConnections = requireProtectedDataConnections;
-                _loggerProvider = loggerProvider;
             }
 
             protected override IServiceCollection Configure(IServiceCollection services)
             {
                 var certificate = CreateSelfSignedCertificate();
-                services = base.Configure(services);
-                if (_loggerProvider != null)
-                {
-                    services.AddSingleton(_loggerProvider);
-                }
-
-                return services
+                return base.Configure(services)
                    .Configure<AuthTlsOptions>(
                         opt =>
                         {

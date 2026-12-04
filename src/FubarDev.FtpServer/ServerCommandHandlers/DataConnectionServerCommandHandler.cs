@@ -6,7 +6,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-using FubarDev.FtpServer.Authentication;
 using FubarDev.FtpServer.DataConnection;
 using FubarDev.FtpServer.Events;
 using FubarDev.FtpServer.Features;
@@ -58,8 +57,6 @@ namespace FubarDev.FtpServer.ServerCommandHandlers
             if (_authTlsOptions.Value.RequireProtectedDataConnections
                 && !connection.Features.Get<ISecureConnectionFeature>().IsDataConnectionProtected)
             {
-                PlaintextRejectionLog.Log(_logger, connection, command.Command, "data connections must be protected");
-
                 // Close the already-opened PASV/active listener instead of leaving it stranded.
                 var dataConnectionFeature = connection.Features.Get<IFtpDataConnectionFeature>();
                 if (dataConnectionFeature != null)

@@ -239,9 +239,9 @@ namespace FubarDev.FtpServer.Tests
 
         /// <summary>
         /// A plaintext login attempt rejected by <see cref="AuthTlsOptions.RequireTlsForLogin"/>
-        /// must be logged as a warning naming the client, the command and the attempted user
-        /// name, so an operator can see who still tries to connect without TLS. No other command
-        /// argument may be logged: for <c>PASS</c> it is the password.
+        /// must be logged once, as a warning naming the client and the attempted user name, so an
+        /// operator can see who still tries to connect without TLS. The password must never be
+        /// logged.
         /// </summary>
         /// <returns>The task.</returns>
         [Fact(Timeout = 60000)]
@@ -267,12 +267,11 @@ namespace FubarDev.FtpServer.Tests
                 await host.DisposeAsync();
             }
 
-            var warnings = loggerProvider.Entries.FindAll(
+            var warning = Assert.Single(
+                loggerProvider.Entries,
                 e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level == LogLevel.Warning);
-            Assert.Equal(2, warnings.Count);
-            Assert.All(warnings, w => Assert.Contains("127.0.0.1", w.Message));
-            Assert.Contains(warnings, w => w.Message.Contains("USER") && w.Message.Contains("bob"));
-            Assert.Contains(warnings, w => w.Message.Contains("PASS") && w.Message.Contains("user: bob"));
+            Assert.Contains("127.0.0.1", warning.Message);
+            Assert.Contains("user bob", warning.Message);
             Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("s3cret-password"));
         }
 
@@ -314,7 +313,7 @@ namespace FubarDev.FtpServer.Tests
             Assert.Contains("PASS", warning.Message);
             Assert.Contains("127.0.0.1", warning.Message);
             Assert.Contains("plain FTP", warning.Message);
-            Assert.Contains("user: bob", warning.Message);
+            Assert.Contains("user bob", warning.Message);
             Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("wrong-password"));
         }
 
@@ -345,21 +344,23 @@ namespace FubarDev.FtpServer.Tests
                 e => e.Category == typeof(FtpLoginStateMachine).FullName && e.Level == LogLevel.Warning);
             Assert.Contains("FTPS", warning.Message);
             Assert.DoesNotContain("plain FTP", warning.Message);
-            Assert.Contains("user: bob", warning.Message);
+            Assert.Contains("user bob", warning.Message);
             Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("wrong-password"));
         }
 
         /// <summary>
-        /// A plaintext data transfer rejected by
-        /// <see cref="AuthTlsOptions.RequireProtectedDataConnections"/> must be logged as a warning
-        /// naming the client and the command.
+        /// The logged user must be the one the password is actually checked against: a second,
+        /// out-of-sequence <c>USER</c> is refused with <c>503</c> and must not replace it.
         /// </summary>
         /// <returns>The task.</returns>
         [Fact(Timeout = 60000)]
-        public async Task Upload_WithoutProtP_WhenDataConnectionsMustBeProtected_IsLoggedAsWarning()
+        public async Task FailedLogin_AfterOutOfSequenceUser_IsLoggedWithTheCheckedUser()
         {
             var loggerProvider = new RecordingLoggerProvider();
-            var host = new RequireProtectedDataConnectionsHost(RequireProtectedDataConnectionsHost.NullOutput, loggerProvider);
+            var host = new RequireTlsForLoginHost(
+                RequireTlsForLoginHost.NullOutput,
+                requireTlsForLogin: false,
+                loggerProvider: loggerProvider);
             await host.InitializeAsync();
             try
             {
@@ -368,12 +369,45 @@ namespace FubarDev.FtpServer.Tests
                 using var stream = client.GetStream();
 
                 await ReadReplyAsync(stream); // Greeting.
-                await WriteCommandAsync(stream, "USER anonymous");
-                await ReadReplyAsync(stream);
-                await WriteCommandAsync(stream, "PASS test@test.net");
-                await ReadReplyAsync(stream);
-                await WriteCommandAsync(stream, "STOR plain.txt");
-                Assert.StartsWith("521", await ReadReplyAsync(stream));
+                await WriteCommandAsync(stream, "USER alice");
+                Assert.StartsWith("331", await ReadReplyAsync(stream));
+                await WriteCommandAsync(stream, "USER bob");
+                Assert.StartsWith("503", await ReadReplyAsync(stream));
+                await WriteCommandAsync(stream, "PASS wrong-password");
+                Assert.StartsWith("530", await ReadReplyAsync(stream));
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            var warning = Assert.Single(
+                loggerProvider.Entries,
+                e => e.Category == typeof(FtpLoginStateMachine).FullName && e.Level == LogLevel.Warning);
+            Assert.Contains("user alice", warning.Message);
+            Assert.DoesNotContain("bob", warning.Message);
+        }
+
+        /// <summary>
+        /// A client-supplied user name must not be able to forge log lines or flood the log:
+        /// line breaks are replaced and the name is capped.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task PlaintextLogin_WithControlCharactersInUserName_IsLoggedSanitized()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(RequireTlsForLoginHost.NullOutput, loggerProvider: loggerProvider);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync("127.0.0.1", host.Server.Port);
+                using var stream = client.GetStream();
+
+                await ReadReplyAsync(stream); // Greeting.
+                await WriteCommandAsync(stream, "USER a\nFAKE LOG LINE" + new string('x', 100));
+                Assert.StartsWith("530", await ReadReplyAsync(stream));
             }
             finally
             {
@@ -383,9 +417,10 @@ namespace FubarDev.FtpServer.Tests
             var warning = Assert.Single(
                 loggerProvider.Entries,
                 e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level == LogLevel.Warning);
-            Assert.Contains("127.0.0.1", warning.Message);
-            Assert.Contains("STOR", warning.Message);
-            Assert.Contains("user: anonymous", warning.Message);
+            Assert.DoesNotContain("\n", warning.Message);
+            Assert.Contains("user a?FAKE LOG LINE", warning.Message);
+            Assert.DoesNotContain(new string('x', 100), warning.Message);
+            Assert.Contains("...", warning.Message);
         }
 
         /// <summary>
