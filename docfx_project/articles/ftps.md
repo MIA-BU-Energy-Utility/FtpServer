@@ -50,6 +50,17 @@ needs to be. Both default to `false` so existing deployments keep accepting plai
 they opt in. For a meaningful guarantee, enable both together - `RequireProtectedDataConnections`
 alone still lets a client log in, and list or `STAT` a directory, in plaintext.
 
+## Logging
+
+With `RequireTlsForLogin` on, a plaintext `USER` is logged as a warning
+(category `FubarDev.FtpServer.Authentication.RequireTlsCommandMiddleware`):
+`Rejected plaintext FTP login from 203.0.113.7:51234, user bob: TLS is required`.
+Independently of these flags, every rejected `USER`/`PASS` is logged as a warning
+(category `FubarDev.FtpServer.FtpLoginStateMachine`):
+`Failed login (PASS) from 203.0.113.7:51234 over plain FTP, user bob: 530`.
+Passwords are never logged; user names have control characters replaced and are capped at
+64 characters.
+
 # Epilogue
 
 You can test this - like many other things - using the sample application in the repository.

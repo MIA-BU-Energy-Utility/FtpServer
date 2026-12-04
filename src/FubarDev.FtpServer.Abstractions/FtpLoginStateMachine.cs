@@ -10,6 +10,9 @@ using System.Threading.Tasks;
 
 using FubarDev.FtpServer.Authentication;
 using FubarDev.FtpServer.Authorization;
+using FubarDev.FtpServer.Features;
+
+using Microsoft.Extensions.Logging;
 
 namespace FubarDev.FtpServer
 {
@@ -48,6 +51,14 @@ namespace FubarDev.FtpServer
 
         private readonly IFtpHostSelector _hostSelector;
 
+        private readonly ILogger<FtpLoginStateMachine>? _logger;
+
+        /// <summary>
+        /// The user name of the last accepted <c>USER</c>: the one the authorization mechanism
+        /// checks a following <c>PASS</c> against.
+        /// </summary>
+        private string? _attemptedUserName;
+
         private IAuthenticationMechanism? _filteredAuthenticationMechanism;
 
         private IAuthorizationMechanism? _filteredAuthorizationMechanism;
@@ -63,12 +74,15 @@ namespace FubarDev.FtpServer
         /// </summary>
         /// <param name="connection">The FTP connection.</param>
         /// <param name="hostSelector">The FTP host selector.</param>
+        /// <param name="logger">The logger for failed login attempts.</param>
         public FtpLoginStateMachine(
             IFtpConnection connection,
-            IFtpHostSelector hostSelector)
+            IFtpHostSelector hostSelector,
+            ILogger<FtpLoginStateMachine>? logger = null)
             : base(connection, _transitions, SecurityStatus.Unauthenticated)
         {
             _hostSelector = hostSelector;
+            _logger = logger;
         }
 
         /// <inheritdoc />
@@ -94,6 +108,7 @@ namespace FubarDev.FtpServer
         public override void Reset()
         {
             base.Reset();
+            _attemptedUserName = null;
 
             if (_preselectedAuthenticationMechanism != null)
             {
@@ -214,6 +229,14 @@ namespace FubarDev.FtpServer
 
         private async Task<IFtpResponse> HandleUserAsync(string argument, CancellationToken cancellationToken)
         {
+            // Only reached when the state machine accepted USER, so this is the name every
+            // mechanism is handed - and the one a following PASS is checked against.
+            _attemptedUserName = argument;
+            return LogIfFailed("USER", await HandleUserCoreAsync(argument, cancellationToken).ConfigureAwait(false));
+        }
+
+        private async Task<IFtpResponse> HandleUserCoreAsync(string argument, CancellationToken cancellationToken)
+        {
             var results = new List<Tuple<IFtpResponse, IAuthorizationMechanism>>();
             foreach (var authorizationMechanism in SelectedHost.AuthorizationMechanisms)
             {
@@ -238,14 +261,37 @@ namespace FubarDev.FtpServer
             return results.First().Item1;
         }
 
-        private Task<IFtpResponse> HandlePassAsync(string argument, CancellationToken cancellationToken)
+        private async Task<IFtpResponse> HandlePassAsync(string argument, CancellationToken cancellationToken)
         {
             if (_filteredAuthorizationMechanism is null)
             {
-                return Task.FromResult<IFtpResponse>(new FtpResponse(503, T("Bad sequence of commands")));
+                return new FtpResponse(503, T("Bad sequence of commands"));
             }
 
-            return _filteredAuthorizationMechanism.HandlePassAsync(argument, cancellationToken);
+            var response = await _filteredAuthorizationMechanism.HandlePassAsync(argument, cancellationToken)
+               .ConfigureAwait(false);
+            return LogIfFailed("PASS", response);
+        }
+
+        /// <summary>
+        /// Logs a rejected <c>USER</c>/<c>PASS</c> with the user name tried. Never given the
+        /// password: only the command name, the sanitized user name and the reply code are logged.
+        /// </summary>
+        private IFtpResponse LogIfFailed(string command, IFtpResponse response)
+        {
+            if (response.Code >= 400 && _logger != null)
+            {
+                var isSecure = Connection.Features.Get<ISecureConnectionFeature>()?.IsControlConnectionSecure ?? false;
+                _logger.LogWarning(
+                    "Failed login ({Command}) from {RemoteEndPoint} over {Protocol}, user {UserName}: {Code}",
+                    command,
+                    Connection.Features.Get<IConnectionFeature>()?.RemoteEndPoint,
+                    isSecure ? "FTPS" : "plain FTP",
+                    LogSanitizer.UserName(_attemptedUserName),
+                    response.Code);
+            }
+
+            return response;
         }
 
         private Task<IFtpResponse> HandleAcctAsync(string argument, CancellationToken cancellationToken)

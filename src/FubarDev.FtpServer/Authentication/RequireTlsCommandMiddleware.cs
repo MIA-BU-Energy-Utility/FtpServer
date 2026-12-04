@@ -11,6 +11,7 @@ using FubarDev.FtpServer.Features;
 using FubarDev.FtpServer.Localization;
 using FubarDev.FtpServer.ServerCommands;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace FubarDev.FtpServer.Authentication
@@ -55,14 +56,19 @@ namespace FubarDev.FtpServer.Authentication
         };
 
         private readonly IOptions<AuthTlsOptions> _options;
+        private readonly ILogger<RequireTlsCommandMiddleware>? _logger;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RequireTlsCommandMiddleware"/> class.
         /// </summary>
         /// <param name="options">Options for SSL/TLS connections.</param>
-        public RequireTlsCommandMiddleware(IOptions<AuthTlsOptions> options)
+        /// <param name="logger">The logger for rejected plaintext logins.</param>
+        public RequireTlsCommandMiddleware(
+            IOptions<AuthTlsOptions> options,
+            ILogger<RequireTlsCommandMiddleware>? logger = null)
         {
             _options = options;
+            _logger = logger;
         }
 
         /// <inheritdoc />
@@ -80,6 +86,14 @@ namespace FubarDev.FtpServer.Authentication
                 && !secureConnectionFeature.IsControlConnectionSecure
                 && !_allowedBeforeLogin.Contains(context.Command.Name))
             {
+                if (string.Equals(context.Command.Name, "USER", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger?.LogWarning(
+                        "Rejected plaintext FTP login from {RemoteEndPoint}, user {UserName}: TLS is required",
+                        context.Connection.Features.Get<IConnectionFeature>()?.RemoteEndPoint,
+                        LogSanitizer.UserName(context.Command.Argument));
+                }
+
                 return RejectAsync(context, 530, T(context, "TLS required: use AUTH TLS before logging in."));
             }
 
