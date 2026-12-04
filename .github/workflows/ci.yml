@@ -24,8 +24,13 @@ jobs:
         run: dotnet build FubarDev.FtpServer.sln --configuration Release --no-restore
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # windows-latest exercises FTPS on Windows' own TLS stack (Schannel).
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
