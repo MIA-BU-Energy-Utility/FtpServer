@@ -24,9 +24,11 @@ By default, FTPS is only ever *offered*: a client may still log in and transfer 
 plaintext. Two opt-in, default-`false` [AuthTlsOptions](xref:FubarDev.FtpServer.AuthTlsOptions)
 flags close that gap:
 
-- `RequireTlsForLogin` rejects `USER`/`PASS`/`ACCT` (and anything else that isn't part of
-  the pre-login command set) with `530` until the control connection has been secured with
-  `AUTH TLS`. A command that merely *requires login* (e.g. `PWD`) isn't covered by this
+- `RequireTlsForLogin = TlsRequirement.True` rejects `USER`/`PASS`/`ACCT` (and anything else
+  that isn't part of the pre-login command set) with `530` until the control connection has been
+  secured with `AUTH TLS`. `TlsRequirement.Warning` allows plaintext logins but logs each one;
+  `TlsRequirement.False` (the default) allows them silently. In configuration files the values
+  are `false`, `true` and `Warning`, so a configuration written when this was a boolean still works. A command that merely *requires login* (e.g. `PWD`) isn't covered by this
   flag directly - since login was never reached, it answers with the ordinary
   `530 Not logged in.` instead of the TLS-specific message.
 - `RequireProtectedDataConnections` rejects every command that opens a data connection
@@ -40,7 +42,7 @@ flags close that gap:
 services.Configure<AuthTlsOptions>(cfg =>
 {
     cfg.ServerCertificate = cert;
-    cfg.RequireTlsForLogin = true;
+    cfg.RequireTlsForLogin = TlsRequirement.True;
     cfg.RequireProtectedDataConnections = true;
 });
 ```
@@ -52,7 +54,7 @@ alone still lets a client log in, and list or `STAT` a directory, in plaintext.
 
 ## Logging
 
-With `RequireTlsForLogin` on, a plaintext `USER` is logged as a warning
+With `RequireTlsForLogin = True`, a plaintext `USER` is logged as a warning
 (category `FubarDev.FtpServer.Authentication.RequireTlsCommandMiddleware`):
 `Rejected plaintext FTP login from 203.0.113.7:51234, user bob: TLS is required`.
 Independently of these flags, every rejected `USER`/`PASS` is logged as a warning
@@ -60,6 +62,11 @@ Independently of these flags, every rejected `USER`/`PASS` is logged as a warnin
 `Failed login (PASS) from 203.0.113.7:51234 over plain FTP, user bob: 530`.
 Passwords are never logged; user names have control characters replaced and are capped at
 64 characters.
+
+To find out which clients still log in without TLS *before* enforcing it, set
+`RequireTlsForLogin` to `Warning`. Plaintext logins keep working, but each one is logged as a
+warning:
+`Plaintext FTP login from 203.0.113.7:51234, user bob: allowed because RequireTlsForLogin is Warning`.
 
 # Epilogue
 

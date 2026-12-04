@@ -815,7 +815,7 @@ namespace FubarDev.FtpServer.Tests
                         opt =>
                         {
                             opt.ServerCertificate = certificate;
-                            opt.RequireTlsForLogin = _requireTlsForLogin;
+                            opt.RequireTlsForLogin = _requireTlsForLogin ? TlsRequirement.True : TlsRequirement.False;
                             opt.RequireProtectedDataConnections = _requireProtectedDataConnections;
                         });
             }
@@ -838,7 +838,7 @@ namespace FubarDev.FtpServer.Tests
             protected override IServiceCollection Configure(IServiceCollection services)
             {
                 return base.Configure(services)
-                   .Configure<AuthTlsOptions>(opt => opt.RequireTlsForLogin = true);
+                   .Configure<AuthTlsOptions>(opt => opt.RequireTlsForLogin = TlsRequirement.True);
             }
         }
     }

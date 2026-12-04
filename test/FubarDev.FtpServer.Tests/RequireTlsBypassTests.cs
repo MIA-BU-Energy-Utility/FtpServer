@@ -340,7 +340,7 @@ namespace FubarDev.FtpServer.Tests
                         opt =>
                         {
                             opt.ServerCertificate = certificate;
-                            opt.RequireTlsForLogin = _requireTlsForLogin;
+                            opt.RequireTlsForLogin = _requireTlsForLogin ? TlsRequirement.True : TlsRequirement.False;
                             opt.RequireProtectedDataConnections = _requireProtectedDataConnections;
                         });
             }

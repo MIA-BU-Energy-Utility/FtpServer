@@ -75,14 +75,14 @@ namespace FubarDev.FtpServer.Authentication
         public Task InvokeAsync(FtpExecutionContext context, FtpCommandExecutionDelegate next)
         {
             var options = _options.Value;
-            if (!options.RequireTlsForLogin && !options.RequireProtectedDataConnections)
+            if (options.RequireTlsForLogin == TlsRequirement.False && !options.RequireProtectedDataConnections)
             {
                 return next(context);
             }
 
             var secureConnectionFeature = context.Connection.Features.Get<ISecureConnectionFeature>();
 
-            if (options.RequireTlsForLogin
+            if (options.RequireTlsForLogin == TlsRequirement.True
                 && !secureConnectionFeature.IsControlConnectionSecure
                 && !_allowedBeforeLogin.Contains(context.Command.Name))
             {
@@ -95,6 +95,16 @@ namespace FubarDev.FtpServer.Authentication
                 }
 
                 return RejectAsync(context, 530, T(context, "TLS required: use AUTH TLS before logging in."));
+            }
+
+            if (options.RequireTlsForLogin == TlsRequirement.Warning
+                && !secureConnectionFeature.IsControlConnectionSecure
+                && string.Equals(context.Command.Name, "USER", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger?.LogWarning(
+                    "Plaintext FTP login from {RemoteEndPoint}, user {UserName}: allowed because RequireTlsForLogin is Warning",
+                    context.Connection.Features.Get<IConnectionFeature>()?.RemoteEndPoint,
+                    LogSanitizer.UserName(context.Command.Argument));
             }
 
             if (options.RequireProtectedDataConnections
