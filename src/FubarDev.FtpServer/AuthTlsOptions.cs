@@ -22,25 +22,15 @@ namespace FubarDev.FtpServer
         public bool ImplicitFtps { get; set; }
 
         /// <summary>
-        /// Gets or sets a value indicating whether a client must secure the control
-        /// connection with <c>AUTH TLS</c> before issuing login commands such as
-        /// <c>USER</c>, <c>PASS</c> and <c>ACCT</c>. When enabled, those commands are
-        /// rejected with <c>530</c> until the control connection is TLS-secured.
-        /// Defaults to <see langword="false"/> so existing deployments keep accepting
-        /// plaintext logins unless they opt in.
+        /// Gets or sets whether a client must secure the control connection with <c>AUTH TLS</c>
+        /// before issuing login commands such as <c>USER</c>, <c>PASS</c> and <c>ACCT</c>.
+        /// <see cref="TlsRequirement.True"/> rejects those commands with <c>530</c> until the
+        /// control connection is TLS-secured, and logs each rejected <c>USER</c>.
+        /// <see cref="TlsRequirement.Warning"/> allows plaintext logins but logs each one as a
+        /// warning. Defaults to <see cref="TlsRequirement.False"/> so existing deployments keep
+        /// accepting plaintext logins unless they opt in.
         /// </summary>
-        public bool RequireTlsForLogin { get; set; }
-
-        /// <summary>
-        /// Gets or sets a value indicating whether a login over a plaintext control connection is
-        /// logged as a warning, naming the client address and user, while
-        /// <see cref="RequireTlsForLogin"/> is off and the login is therefore still allowed. Use it
-        /// to find the clients that still log in without TLS before turning
-        /// <see cref="RequireTlsForLogin"/> on. Has no effect while <see cref="RequireTlsForLogin"/>
-        /// is on: plaintext logins are then rejected and always logged. Defaults to
-        /// <see langword="false"/>.
-        /// </summary>
-        public bool WarnOnPlaintextLogin { get; set; }
+        public TlsRequirement RequireTlsForLogin { get; set; }
 
         /// <summary>
         /// Gets or sets a value indicating whether every command that opens a data connection
