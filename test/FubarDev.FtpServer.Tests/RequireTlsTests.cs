@@ -424,6 +424,110 @@ namespace FubarDev.FtpServer.Tests
         }
 
         /// <summary>
+        /// With <see cref="AuthTlsOptions.WarnOnPlaintextLogin"/> on and TLS not required, a
+        /// plaintext login is still allowed, but logged as a warning naming the client and user.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task PlaintextLogin_WhenWarnOnPlaintextLogin_IsAllowedAndLoggedAsWarning()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(
+                RequireTlsForLoginHost.NullOutput,
+                requireTlsForLogin: false,
+                loggerProvider: loggerProvider,
+                warnOnPlaintextLogin: true);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync("127.0.0.1", host.Server.Port);
+                using var stream = client.GetStream();
+
+                await ReadReplyAsync(stream); // Greeting.
+                await WriteCommandAsync(stream, "USER anonymous");
+                Assert.StartsWith("331", await ReadReplyAsync(stream));
+                await WriteCommandAsync(stream, "PASS test@test.net");
+                Assert.StartsWith("230", await ReadReplyAsync(stream));
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            var warning = Assert.Single(
+                loggerProvider.Entries,
+                e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level == LogLevel.Warning);
+            Assert.Contains("127.0.0.1", warning.Message);
+            Assert.Contains("user anonymous", warning.Message);
+            Assert.DoesNotContain(loggerProvider.Entries, e => e.Message.Contains("test@test.net"));
+        }
+
+        /// <summary>
+        /// <see cref="AuthTlsOptions.WarnOnPlaintextLogin"/> is opt-in: by default a plaintext login
+        /// that's allowed logs no warning.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task PlaintextLogin_ByDefault_IsNotLoggedAsWarning()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(
+                RequireTlsForLoginHost.NullOutput,
+                requireTlsForLogin: false,
+                loggerProvider: loggerProvider);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync("127.0.0.1", host.Server.Port);
+                using var stream = client.GetStream();
+
+                await ReadReplyAsync(stream); // Greeting.
+                await WriteCommandAsync(stream, "USER anonymous");
+                Assert.StartsWith("331", await ReadReplyAsync(stream));
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            Assert.DoesNotContain(
+                loggerProvider.Entries,
+                e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level >= LogLevel.Warning);
+        }
+
+        /// <summary>
+        /// A login over FTPS is not a plaintext login: no warning even with
+        /// <see cref="AuthTlsOptions.WarnOnPlaintextLogin"/> on.
+        /// </summary>
+        /// <returns>The task.</returns>
+        [Fact(Timeout = 60000)]
+        public async Task FtpsLogin_WhenWarnOnPlaintextLogin_IsNotLoggedAsWarning()
+        {
+            var loggerProvider = new RecordingLoggerProvider();
+            var host = new RequireTlsForLoginHost(
+                RequireTlsForLoginHost.NullOutput,
+                requireTlsForLogin: false,
+                loggerProvider: loggerProvider,
+                warnOnPlaintextLogin: true);
+            await host.InitializeAsync();
+            try
+            {
+                using var client = CreateExplicitTlsClient(host.Server.Port, dataConnectionEncryption: false);
+                await client.Connect();
+            }
+            finally
+            {
+                await host.DisposeAsync();
+            }
+
+            Assert.DoesNotContain(
+                loggerProvider.Entries,
+                e => e.Category == typeof(RequireTlsCommandMiddleware).FullName && e.Level >= LogLevel.Warning);
+        }
+
+        /// <summary>
         /// Once the client has selected <c>PROT P</c>, data transfers succeed even while
         /// <see cref="AuthTlsOptions.RequireProtectedDataConnections"/> is enabled.
         /// </summary>
@@ -546,15 +650,18 @@ namespace FubarDev.FtpServer.Tests
 
             private readonly bool _requireTlsForLogin;
             private readonly ILoggerProvider? _loggerProvider;
+            private readonly bool _warnOnPlaintextLogin;
 
             public RequireTlsForLoginHost(
                 ITestOutputHelper testOutputHelper,
                 bool requireTlsForLogin = true,
-                ILoggerProvider? loggerProvider = null)
+                ILoggerProvider? loggerProvider = null,
+                bool warnOnPlaintextLogin = false)
                 : base(testOutputHelper)
             {
                 _requireTlsForLogin = requireTlsForLogin;
                 _loggerProvider = loggerProvider;
+                _warnOnPlaintextLogin = warnOnPlaintextLogin;
             }
 
             protected override IServiceCollection Configure(IServiceCollection services)
@@ -566,6 +673,7 @@ namespace FubarDev.FtpServer.Tests
                         {
                             opt.ServerCertificate = certificate;
                             opt.RequireTlsForLogin = _requireTlsForLogin;
+                            opt.WarnOnPlaintextLogin = _warnOnPlaintextLogin;
                         });
             }
         }

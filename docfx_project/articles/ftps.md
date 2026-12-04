@@ -61,6 +61,19 @@ Independently of these flags, every rejected `USER`/`PASS` is logged as a warnin
 Passwords are never logged; user names have control characters replaced and are capped at
 64 characters.
 
+To find out which clients still log in without TLS *before* enforcing it, turn on
+`WarnOnPlaintextLogin` and leave `RequireTlsForLogin` off. Plaintext logins keep working, but each
+one is logged as a warning:
+`Plaintext FTP login from 203.0.113.7:51234, user bob: allowed because TLS is not required`.
+
+```csharp
+services.Configure<AuthTlsOptions>(cfg =>
+{
+    cfg.ServerCertificate = cert;
+    cfg.WarnOnPlaintextLogin = true;
+});
+```
+
 # Epilogue
 
 You can test this - like many other things - using the sample application in the repository.

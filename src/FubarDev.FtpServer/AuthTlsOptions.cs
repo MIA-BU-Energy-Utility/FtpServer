@@ -32,6 +32,17 @@ namespace FubarDev.FtpServer
         public bool RequireTlsForLogin { get; set; }
 
         /// <summary>
+        /// Gets or sets a value indicating whether a login over a plaintext control connection is
+        /// logged as a warning, naming the client address and user, while
+        /// <see cref="RequireTlsForLogin"/> is off and the login is therefore still allowed. Use it
+        /// to find the clients that still log in without TLS before turning
+        /// <see cref="RequireTlsForLogin"/> on. Has no effect while <see cref="RequireTlsForLogin"/>
+        /// is on: plaintext logins are then rejected and always logged. Defaults to
+        /// <see langword="false"/>.
+        /// </summary>
+        public bool WarnOnPlaintextLogin { get; set; }
+
+        /// <summary>
         /// Gets or sets a value indicating whether every command that opens a data connection
         /// (<c>RETR</c>, <c>STOR</c>, <c>APPE</c>, <c>LIST</c>, <c>NLST</c>, <c>MLSD</c>,
         /// <c>SITE BLST</c>, ...) requires the client to have selected <c>PROT P</c>

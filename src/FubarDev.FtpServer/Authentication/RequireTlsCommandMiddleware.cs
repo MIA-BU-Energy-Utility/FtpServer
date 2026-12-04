@@ -17,8 +17,9 @@ using Microsoft.Extensions.Options;
 namespace FubarDev.FtpServer.Authentication
 {
     /// <summary>
-    /// Enforces <see cref="AuthTlsOptions.RequireTlsForLogin"/>, and provides a fast path for
-    /// <see cref="AuthTlsOptions.RequireProtectedDataConnections"/>.
+    /// Enforces <see cref="AuthTlsOptions.RequireTlsForLogin"/>, provides a fast path for
+    /// <see cref="AuthTlsOptions.RequireProtectedDataConnections"/>, and implements
+    /// <see cref="AuthTlsOptions.WarnOnPlaintextLogin"/>.
     /// </summary>
     /// <remarks>
     /// The authoritative enforcement of <see cref="AuthTlsOptions.RequireProtectedDataConnections"/>
@@ -75,7 +76,7 @@ namespace FubarDev.FtpServer.Authentication
         public Task InvokeAsync(FtpExecutionContext context, FtpCommandExecutionDelegate next)
         {
             var options = _options.Value;
-            if (!options.RequireTlsForLogin && !options.RequireProtectedDataConnections)
+            if (!options.RequireTlsForLogin && !options.RequireProtectedDataConnections && !options.WarnOnPlaintextLogin)
             {
                 return next(context);
             }
@@ -95,6 +96,17 @@ namespace FubarDev.FtpServer.Authentication
                 }
 
                 return RejectAsync(context, 530, T(context, "TLS required: use AUTH TLS before logging in."));
+            }
+
+            if (options.WarnOnPlaintextLogin
+                && !options.RequireTlsForLogin
+                && !secureConnectionFeature.IsControlConnectionSecure
+                && string.Equals(context.Command.Name, "USER", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger?.LogWarning(
+                    "Plaintext FTP login from {RemoteEndPoint}, user {UserName}: allowed because TLS is not required",
+                    context.Connection.Features.Get<IConnectionFeature>()?.RemoteEndPoint,
+                    LogSanitizer.UserName(context.Command.Argument));
             }
 
             if (options.RequireProtectedDataConnections
